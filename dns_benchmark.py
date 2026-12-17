@@ -46,17 +46,21 @@ def do53(r, name):
 
 
 # ---------- DoT ----------
+# Contextos TLS criados UMA vez, fora da medição: carregar os certificados do
+# sistema é lento (principalmente no Windows) e não faz parte do custo de rede.
+DOT_CTX = ssl.create_default_context()
+DOH_CTX = ssl.create_default_context()
+
+
 def dot_cold(r, name):
-    ctx = ssl.create_default_context()
     dns.query.tls(make_query(name), r["ip"], timeout=TIMEOUT,
-                  server_hostname=r["host"], ssl_context=ctx)
+                  server_hostname=r["host"], ssl_context=DOT_CTX)
 
 
 class DotSession:
     def __init__(self, r):
-        ctx = ssl.create_default_context()
         raw = socket.create_connection((r["ip"], 853), timeout=TIMEOUT)
-        self.sock = ctx.wrap_socket(raw, server_hostname=r["host"])
+        self.sock = DOT_CTX.wrap_socket(raw, server_hostname=r["host"])
         self.ip = r["ip"]
         self.query("example.com")  # consulta de aquecimento, fora da medição
 
@@ -81,8 +85,7 @@ def doh_post(client, url, name):
 
 
 def new_doh_client():
-    return httpx.Client(http2=True, timeout=TIMEOUT,
-                        verify=ssl.create_default_context())
+    return httpx.Client(http2=True, timeout=TIMEOUT, verify=DOH_CTX)
 
 
 def doh_cold(r, name):
