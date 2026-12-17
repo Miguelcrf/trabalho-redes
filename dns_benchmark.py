@@ -111,8 +111,8 @@ def timed(fn, *args):
     try:
         fn(*args)
         return (time.perf_counter() - t0) * 1000, ""
-    except Exception as e:  # registra falha em vez de abortar
-        return None, type(e).__name__
+    except Exception as e:  # registra falha (tipo + mensagem) em vez de abortar
+        return None, f"{type(e).__name__}: {str(e)[:100]}"
 
 
 def warm_resolver_cache(r):
