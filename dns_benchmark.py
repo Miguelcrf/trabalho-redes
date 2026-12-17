@@ -58,33 +58,46 @@ class DotSession:
         raw = socket.create_connection((r["ip"], 853), timeout=TIMEOUT)
         self.sock = ctx.wrap_socket(raw, server_hostname=r["host"])
         self.ip = r["ip"]
+        self.query("example.com")  # consulta de aquecimento, fora da medição
 
     def query(self, name):
-        dns.query.tls(make_query(name), self.ip,
-                      timeout=TIMEOUT, sock=self.sock)
+        dns.query.tls(make_query(name), self.ip, timeout=TIMEOUT, sock=self.sock)
 
     def close(self):
         self.sock.close()
 
 
 # ---------- DoH ----------
+# Implementado direto com httpx (RFC 8484: POST com a mensagem DNS binária),
+# para não depender da versão do dnspython (a 2.9+ exige o pacote httpx2).
+DOH_HEADERS = {"accept": "application/dns-message",
+               "content-type": "application/dns-message"}
+
+
+def doh_post(client, url, name):
+    resp = client.post(url, content=make_query(name).to_wire(), headers=DOH_HEADERS)
+    resp.raise_for_status()
+    dns.message.from_wire(resp.content)  # valida que veio uma resposta DNS
+
+
+def new_doh_client():
+    return httpx.Client(http2=True, timeout=TIMEOUT,
+                        verify=ssl.create_default_context())
+
+
 def doh_cold(r, name):
-    with httpx.Client(http2=True, timeout=TIMEOUT) as client:
-        dns.query.https(make_query(name),
-                        r["doh"], timeout=TIMEOUT, session=client)
+    with new_doh_client() as client:
+        doh_post(client, r["doh"], name)
 
 
 class DohSession:
     def __init__(self, r):
         self.url = r["doh"]
-        self.client = httpx.Client(http2=True, timeout=TIMEOUT)
-        # abre a conexão antes de medir
-        dns.query.https(make_query("example.com"), self.url,
-                        timeout=TIMEOUT, session=self.client)
+        self.client = new_doh_client()
+        doh_post(self.client, self.url, "example.com")  # abre a conexão antes de medir
 
     def query(self, name):
-        dns.query.https(make_query(name), self.url,
-                        timeout=TIMEOUT, session=self.client)
+        doh_post(self.client, self.url, name)
 
     def close(self):
         self.client.close()
@@ -124,23 +137,20 @@ def run(repeats, out_path):
                 try:
                     session = session_cls(r)
                 except Exception as e:
-                    print(
-                        f"  {proto}/{mode}: falha ao abrir sessão ({type(e).__name__})")
+                    print(f"  {proto}/{mode}: falha ao abrir sessão ({type(e).__name__})")
                     continue
                 fn = session.query
             for _ in range(repeats):
                 for d in DOMAINS:
                     ms, err = timed(fn, d)
-                    rows.append(
-                        [rname, proto, mode, d, f"{ms:.2f}" if ms else "", err])
+                    rows.append([rname, proto, mode, d, f"{ms:.2f}" if ms else "", err])
             if session:
                 session.close()
             print(f"  {proto}/{mode} ok")
 
     with open(out_path, "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["resolver", "protocol", "mode",
-                   "domain", "rtt_ms", "error"])
+        w.writerow(["resolver", "protocol", "mode", "domain", "rtt_ms", "error"])
         w.writerows(rows)
     summarize(rows)
 
